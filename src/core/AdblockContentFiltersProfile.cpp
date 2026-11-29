@@ -35,27 +35,14 @@
 #include <QtWidgets/QApplication>
 #include <QtWidgets/QMessageBox>
 
-#include <memory>
-
 namespace Otter
 {
 
 QHash<QString, AdblockContentFiltersProfile::RuleOption> AdblockContentFiltersProfile::m_options({{QLatin1String("third-party"), ThirdPartyOption}, {QLatin1String("stylesheet"), StyleSheetOption}, {QLatin1String("image"), ImageOption}, {QLatin1String("script"), ScriptOption}, {QLatin1String("object"), ObjectOption}, {QLatin1String("object-subrequest"), ObjectSubRequestOption}, {QLatin1String("object_subrequest"), ObjectSubRequestOption}, {QLatin1String("subdocument"), SubDocumentOption}, {QLatin1String("xmlhttprequest"), XmlHttpRequestOption}, {QLatin1String("websocket"), WebSocketOption}, {QLatin1String("popup"), PopupOption}, {QLatin1String("elemhide"), ElementHideOption}, {QLatin1String("generichide"), GenericHideOption}});
 QHash<NetworkManager::ResourceType, AdblockContentFiltersProfile::RuleOption> AdblockContentFiltersProfile::m_resourceTypes({{NetworkManager::ImageType, ImageOption}, {NetworkManager::ScriptType, ScriptOption}, {NetworkManager::StyleSheetType, StyleSheetOption}, {NetworkManager::ObjectType, ObjectOption}, {NetworkManager::XmlHttpRequestType, XmlHttpRequestOption}, {NetworkManager::SubFrameType, SubDocumentOption},{NetworkManager::PopupType, PopupOption}, {NetworkManager::ObjectSubrequestType, ObjectSubRequestOption}, {NetworkManager::WebSocketType, WebSocketOption}});
 
-AdblockContentFiltersProfile::Node::~Node()
-{
-	while (firstRule)
-	{
-		Rule *rule(firstRule);
-		firstRule = rule->next;
-
-		delete rule;
-	}
-}
-
 AdblockContentFiltersProfile::AdblockContentFiltersProfile(const ContentFiltersProfile::ProfileSummary &summary, const QStringList &languages, ContentFiltersProfile::ProfileFlags flags, QObject *parent) : ContentFiltersProfile(parent),
-	m_root(nullptr),
+	m_root(InvalidIndex),
 	m_dataFetchJob(nullptr),
 	m_summary(summary),
 	m_error(NoError),
@@ -99,8 +86,10 @@ void AdblockContentFiltersProfile::clear()
 		return;
 	}
 
-	m_root = nullptr;
+	m_root = InvalidIndex;
 	m_nodes.clear();
+	m_rules.clear();
+	m_domainRules.clear();
 
 	m_cosmeticFiltersRules.clear();
 	m_cosmeticFiltersDomainExceptions.clear();
@@ -234,32 +223,32 @@ void AdblockContentFiltersProfile::parseRuleLine(const QString &rule)
 		return;
 	}
 
-	auto definition(std::make_unique<Node::Rule>());
-	definition->rule = rule;
-	definition->isException = line.startsWith(QLatin1String("@@"));
+	Rule definition;
+	definition.rule = rule;
+	definition.isException = line.startsWith(QLatin1String("@@"));
 
-	if (definition->isException)
+	if (definition.isException)
 	{
 		line = line.mid(2);
 	}
 
-	definition->needsDomainCheck = line.startsWith(QLatin1String("||"));
+	definition.needsDomainCheck = line.startsWith(QLatin1String("||"));
 
-	if (definition->needsDomainCheck)
+	if (definition.needsDomainCheck)
 	{
 		line = line.mid(2);
 	}
 
 	if (line.startsWith(QLatin1Char('|')))
 	{
-		definition->ruleMatch = StartMatch;
+		definition.ruleMatch = StartMatch;
 
 		line = line.mid(1);
 	}
 
 	if (line.endsWith(QLatin1Char('|')))
 	{
-		definition->ruleMatch = ((definition->ruleMatch == StartMatch) ? ExactMatch : EndMatch);
+		definition.ruleMatch = ((definition.ruleMatch == StartMatch) ? ExactMatch : EndMatch);
 
 		line = line.left(line.length() - 1);
 	}
@@ -273,18 +262,18 @@ void AdblockContentFiltersProfile::parseRuleLine(const QString &rule)
 		{
 			const RuleOption ruleOption(m_options.value(optionName));
 
-			if ((!definition->isException || isOptionException) && (ruleOption == ElementHideOption || ruleOption == GenericHideOption))
+			if ((!definition.isException || isOptionException) && (ruleOption == ElementHideOption || ruleOption == GenericHideOption))
 			{
 				continue;
 			}
 
 			if (!isOptionException)
 			{
-				definition->ruleOptions |= ruleOption;
+				definition.ruleOptions |= ruleOption;
 			}
 			else if (ruleOption != WebSocketOption && ruleOption != PopupOption)
 			{
-				definition->ruleExceptions |= ruleOption;
+				definition.ruleExceptions |= ruleOption;
 			}
 		}
 		else if (optionName.startsWith(QLatin1String("domain")))
@@ -295,11 +284,11 @@ void AdblockContentFiltersProfile::parseRuleLine(const QString &rule)
 			{
 				if (parsedDomain.startsWith(QLatin1Char('~')))
 				{
-					definition->allowedDomains.append(parsedDomain.mid(1));
+					definition.allowedDomains.append(parsedDomain.mid(1));
 				}
 				else
 				{
-					definition->blockedDomains.append(parsedDomain);
+					definition.blockedDomains.append(parsedDomain);
 				}
 			}
 		}
@@ -309,55 +298,76 @@ void AdblockContentFiltersProfile::parseRuleLine(const QString &rule)
 		}
 	}
 
-	Node *node(m_root);
+	// A bare ||domain^ rule is by far the most common form. Indexing those
+	// rules by host avoids building (and scanning) a long trie branch for each
+	// one, while keeping the same host-boundary matching semantics.
+	if (definition.needsDomainCheck && definition.ruleMatch == ContainsMatch && line.endsWith(QLatin1Char('^')) && !line.contains(QLatin1Char('*')) && !line.contains(QLatin1Char('/')) && !line.contains(QLatin1Char(':')) && !line.contains(QLatin1Char('?')) && !line.contains(QLatin1Char('&')) && !line.contains(QLatin1Char('=')))
+	{
+		const QString domain(line.left(line.length() - 1));
+
+		if (!domain.isEmpty())
+		{
+			m_rules.push_back(definition);
+			m_domainRules[domain].append(&m_rules.back());
+
+			return;
+		}
+	}
+
+	m_rules.push_back(definition);
+	const quint32 ruleIndex(static_cast<quint32>(m_rules.size() - 1));
+	quint32 node(m_root);
 
 	for (const QChar value: std::as_const(line))
 	{
-		bool hasChildren(false);
-		Node *lastChild(nullptr);
+		quint32 matchingNode(InvalidIndex);
+		quint32 lastChild(InvalidIndex);
 
-		for (Node *nextNode = node->firstChild; nextNode; nextNode = nextNode->nextSibling)
+		for (quint32 child = m_nodes[node].firstChild; child != InvalidIndex; child = m_nodes[child].nextSibling)
 		{
-			if (nextNode->value == value)
+			if (m_nodes[child].value == value)
 			{
-				node = nextNode;
-
-				hasChildren = true;
+				matchingNode = child;
 
 				break;
 			}
 
-			lastChild = nextNode;
+			lastChild = child;
 		}
 
-		if (!hasChildren)
+		if (matchingNode == InvalidIndex)
 		{
 			m_nodes.emplace_back();
-			Node *newNode(&m_nodes.back());
-			newNode->value = value;
+			const quint32 newNode(static_cast<quint32>(m_nodes.size() - 1));
 
-			if (value == QLatin1Char('^') || !lastChild)
+			m_nodes[newNode].value = value;
+
+			if (value == QLatin1Char('^') || lastChild == InvalidIndex)
 			{
-				newNode->nextSibling = node->firstChild;
-				node->firstChild = newNode;
+				m_nodes[newNode].nextSibling = m_nodes[node].firstChild;
+				m_nodes[node].firstChild = newNode;
 			}
 			else
 			{
-				lastChild->nextSibling = newNode;
+				m_nodes[lastChild].nextSibling = newNode;
 			}
 
 			node = newNode;
 		}
+		else
+		{
+			node = matchingNode;
+		}
 	}
 
-	Node::Rule **nextRule(&node->firstRule);
+	quint32 *nextRule(&m_nodes[node].firstRule);
 
-	while (*nextRule)
+	while (*nextRule != InvalidIndex)
 	{
-		nextRule = &(*nextRule)->next;
+		nextRule = &m_rules[*nextRule].next;
 	}
 
-	*nextRule = definition.release();
+	*nextRule = ruleIndex;
 }
 
 QMultiHash<QString, QString> AdblockContentFiltersProfile::parseStyleSheetRule(const QStringList &line)
@@ -374,7 +384,7 @@ QMultiHash<QString, QString> AdblockContentFiltersProfile::parseStyleSheetRule(c
 	return list;
 }
 
-ContentFiltersManager::CheckResult AdblockContentFiltersProfile::checkUrlSubstring(const Node *node, const QString &substring, QString currentRule, const Request &request) const
+ContentFiltersManager::CheckResult AdblockContentFiltersProfile::checkUrlSubstring(quint32 node, const QString &substring, QString currentRule, const Request &request) const
 {
 	ContentFiltersManager::CheckResult result;
 	ContentFiltersManager::CheckResult currentResult;
@@ -395,15 +405,17 @@ ContentFiltersManager::CheckResult AdblockContentFiltersProfile::checkUrlSubstri
 			return currentResult;
 		}
 
-		for (const Node *nextNode = node->firstChild; nextNode; nextNode = nextNode->nextSibling)
+		for (quint32 child = m_nodes[node].firstChild; child != InvalidIndex; child = m_nodes[child].nextSibling)
 		{
-			if (nextNode->value == QLatin1Char('*'))
+			const QChar childValue(m_nodes[child].value);
+
+			if (childValue == QLatin1Char('*'))
 			{
 				const QString wildcardSubString(substring.mid(i));
 
 				for (int j = 0; j < wildcardSubString.length(); ++j)
 				{
-					currentResult = checkUrlSubstring(nextNode, wildcardSubString.right(wildcardSubString.length() - j), (currentRule + wildcardSubString.left(j)), request);
+					currentResult = checkUrlSubstring(child, wildcardSubString.right(wildcardSubString.length() - j), (currentRule + wildcardSubString.left(j)), request);
 
 					if (currentResult.isBlocked)
 					{
@@ -416,9 +428,9 @@ ContentFiltersManager::CheckResult AdblockContentFiltersProfile::checkUrlSubstri
 				}
 			}
 
-			if (nextNode->value == QLatin1Char('^') && !character.isDigit() && !character.isLetter() && character != QLatin1Char('_') && character != QLatin1Char('-') && character != QLatin1Char('.') && character != QLatin1Char('%'))
+			if (childValue == QLatin1Char('^') && !character.isDigit() && !character.isLetter() && character != QLatin1Char('_') && character != QLatin1Char('-') && character != QLatin1Char('.') && character != QLatin1Char('%'))
 			{
-				currentResult = checkUrlSubstring(nextNode, substring.mid(i + 1), currentRule + character, request);
+				currentResult = checkUrlSubstring(child, substring.mid(i + 1), currentRule + character, request);
 
 				if (currentResult.isBlocked)
 				{
@@ -430,9 +442,9 @@ ContentFiltersManager::CheckResult AdblockContentFiltersProfile::checkUrlSubstri
 				}
 			}
 
-			if (nextNode->value == character)
+			if (childValue == character)
 			{
-				node = nextNode;
+				node = child;
 
 				hasChildren = true;
 
@@ -459,14 +471,14 @@ ContentFiltersManager::CheckResult AdblockContentFiltersProfile::checkUrlSubstri
 		return currentResult;
 	}
 
-	for (const Node *childNode = node->firstChild; childNode; childNode = childNode->nextSibling)
+	for (quint32 child = m_nodes[node].firstChild; child != InvalidIndex; child = m_nodes[child].nextSibling)
 	{
-		if (childNode->value != QLatin1Char('^'))
+		if (m_nodes[child].value != QLatin1Char('^'))
 		{
 			continue;
 		}
 
-		currentResult = evaluateNodeRules(childNode, currentRule, request);
+		currentResult = evaluateNodeRules(child, currentRule, request);
 
 		if (currentResult.isBlocked)
 		{
@@ -481,7 +493,7 @@ ContentFiltersManager::CheckResult AdblockContentFiltersProfile::checkUrlSubstri
 	return result;
 }
 
-ContentFiltersManager::CheckResult AdblockContentFiltersProfile::checkRuleMatch(const Node::Rule *rule, const QString &currentRule, const Request &request) const
+ContentFiltersManager::CheckResult AdblockContentFiltersProfile::checkRuleMatch(const Rule *rule, const QString &currentRule, const Request &request, bool isDomainRule) const
 {
 	// Ordinary adblock rules apply to resources within a document, not to
 	// top-level navigation. Keep exceptions available for cosmetic filtering.
@@ -522,9 +534,9 @@ ContentFiltersManager::CheckResult AdblockContentFiltersProfile::checkRuleMatch(
 			break;
 	}
 
-	const QStringList requestSubdomainList(Utils::createSubdomainList(request.requestHost));
+	const QStringList &requestSubdomainList(request.subdomains);
 
-	if (rule->needsDomainCheck && !requestSubdomainList.contains(currentRule.left(currentRule.indexOf(m_domainExpression))))
+	if (rule->needsDomainCheck && !isDomainRule && !requestSubdomainList.contains(currentRule.left(currentRule.indexOf(m_domainExpression))))
 	{
 		return {};
 	}
@@ -771,6 +783,43 @@ ContentFiltersManager::CosmeticFiltersResult AdblockContentFiltersProfile::getCo
 	return result;
 }
 
+ContentFiltersManager::CheckResult AdblockContentFiltersProfile::checkDomainRules(const Request &request, bool areExceptions) const
+{
+	ContentFiltersManager::CheckResult result;
+
+	for (const QString &domain: request.subdomains)
+	{
+		QHash<QString, QVector<Rule*>>::const_iterator iterator(m_domainRules.constFind(domain));
+
+		if (iterator == m_domainRules.constEnd())
+		{
+			continue;
+		}
+
+		for (Rule *rule: iterator.value())
+		{
+			if (rule->isException != areExceptions)
+			{
+				continue;
+			}
+
+			const ContentFiltersManager::CheckResult currentResult(checkRuleMatch(rule, domain, request, true));
+
+			if (currentResult.isException)
+			{
+				return currentResult;
+			}
+
+			if (currentResult.isBlocked)
+			{
+				result = currentResult;
+			}
+		}
+	}
+
+	return result;
+}
+
 ContentFiltersManager::CheckResult AdblockContentFiltersProfile::checkUrl(const QUrl &baseUrl, const QUrl &requestUrl, NetworkManager::ResourceType resourceType)
 {
 	QMutexLocker locker(&m_rulesMutex);
@@ -782,6 +831,12 @@ ContentFiltersManager::CheckResult AdblockContentFiltersProfile::checkUrl(const 
 	}
 
 	const Request request(baseUrl, requestUrl, resourceType);
+	const ContentFiltersManager::CheckResult domainException(checkDomainRules(request, true));
+
+	if (domainException.isException)
+	{
+		return domainException;
+	}
 
 	for (int i = 0; i < request.requestUrl.length(); ++i)
 	{
@@ -797,16 +852,23 @@ ContentFiltersManager::CheckResult AdblockContentFiltersProfile::checkUrl(const 
 		}
 	}
 
+	const ContentFiltersManager::CheckResult domainBlock(checkDomainRules(request, false));
+
+	if (domainBlock.isBlocked)
+	{
+		result = domainBlock;
+	}
+
 	return result;
 }
 
-ContentFiltersManager::CheckResult AdblockContentFiltersProfile::evaluateNodeRules(const Node *node, const QString &currentRule, const Request &request) const
+ContentFiltersManager::CheckResult AdblockContentFiltersProfile::evaluateNodeRules(quint32 node, const QString &currentRule, const Request &request) const
 {
 	ContentFiltersManager::CheckResult result;
 
-	for (const Node::Rule *rule = node->firstRule; rule; rule = rule->next)
+	for (quint32 index = m_nodes[node].firstRule; index != InvalidIndex; index = m_rules[index].next)
 	{
-		ContentFiltersManager::CheckResult currentResult(checkRuleMatch(rule, currentRule, request));
+		ContentFiltersManager::CheckResult currentResult(checkRuleMatch(&m_rules[index], currentRule, request));
 
 		if (currentResult.isBlocked)
 		{
@@ -1090,7 +1152,7 @@ bool AdblockContentFiltersProfile::loadRules()
 	stream.readLine(); // skip header
 
 	m_nodes.emplace_back();
-	m_root = &m_nodes.back();
+	m_root = 0;
 
 	while (!stream.atEnd())
 	{

@@ -23,11 +23,14 @@
 #define OTTER_ADBLOCKCONTENTFILTERSPROFILE_H
 
 #include "ContentFiltersManager.h"
+#include "Utils.h"
 
 #include <QtCore/QMutex>
 #include <QtCore/QRegularExpression>
 
 #include <deque>
+#include <limits>
+#include <vector>
 
 namespace Otter
 {
@@ -119,29 +122,27 @@ protected:
 		ExactMatch
 	};
 
+	static constexpr quint32 InvalidIndex = std::numeric_limits<quint32>::max();
+
+	struct Rule final
+	{
+		quint32 next = InvalidIndex;
+		QString rule;
+		QStringList blockedDomains;
+		QStringList allowedDomains;
+		RuleOptions ruleOptions = NoOption;
+		RuleOptions ruleExceptions = NoOption;
+		RuleMatch ruleMatch = ContainsMatch;
+		bool isException = false;
+		bool needsDomainCheck = false;
+	};
+
 	struct Node final
 	{
-		struct Rule final
-		{
-			Rule *next = nullptr;
-			QString rule;
-			QStringList blockedDomains;
-			QStringList allowedDomains;
-			RuleOptions ruleOptions = NoOption;
-			RuleOptions ruleExceptions = NoOption;
-			RuleMatch ruleMatch = ContainsMatch;
-			bool isException = false;
-			bool needsDomainCheck = false;
-		};
-
-		~Node();
-
-		// Most trie nodes have one child and no rules. Keep empty containers
-		// out of each character node and link siblings/rules only as needed.
 		QChar value;
-		Node *firstChild = nullptr;
-		Node *nextSibling = nullptr;
-		Rule *firstRule = nullptr;
+		quint32 firstChild = InvalidIndex;
+		quint32 nextSibling = InvalidIndex;
+		quint32 firstRule = InvalidIndex;
 	};
 
 	struct Request final
@@ -149,9 +150,10 @@ protected:
 		QString baseHost;
 		QString requestHost;
 		QString requestUrl;
+		QStringList subdomains;
 		NetworkManager::ResourceType resourceType = NetworkManager::OtherType;
 
-		explicit Request(const QUrl &baseUrlValue, const QUrl &requestUrlValue, NetworkManager::ResourceType resourceTypeValue) : baseHost(baseUrlValue.host()), requestHost(requestUrlValue.host()), requestUrl(requestUrlValue.toString()), resourceType(resourceTypeValue)
+		explicit Request(const QUrl &baseUrlValue, const QUrl &requestUrlValue, NetworkManager::ResourceType resourceTypeValue) : baseHost(baseUrlValue.host()), requestHost(requestUrlValue.host()), requestUrl(requestUrlValue.toString()), subdomains(Utils::createSubdomainList(requestHost)), resourceType(resourceTypeValue)
 		{
 			if (requestUrl.startsWith(QLatin1String("//")))
 			{
@@ -163,9 +165,10 @@ protected:
 	void loadHeader();
 	void parseRuleLine(const QString &rule);
 	QMultiHash<QString, QString> parseStyleSheetRule(const QStringList &line);
-	ContentFiltersManager::CheckResult checkUrlSubstring(const Node *node, const QString &substring, QString currentRule, const Request &request) const;
-	ContentFiltersManager::CheckResult checkRuleMatch(const Node::Rule *rule, const QString &currentRule, const Request &request) const;
-	ContentFiltersManager::CheckResult evaluateNodeRules(const Node *node, const QString &currentRule, const Request &request) const;
+	ContentFiltersManager::CheckResult checkDomainRules(const Request &request, bool areExceptions) const;
+	ContentFiltersManager::CheckResult checkUrlSubstring(quint32 node, const QString &substring, QString currentRule, const Request &request) const;
+	ContentFiltersManager::CheckResult checkRuleMatch(const Rule *rule, const QString &currentRule, const Request &request, bool isDomainRule = false) const;
+	ContentFiltersManager::CheckResult evaluateNodeRules(quint32 node, const QString &currentRule, const Request &request) const;
 	bool loadRules();
 	bool domainContains(const QString &host, const QStringList &domains) const;
 
@@ -174,10 +177,12 @@ protected slots:
 	void handleJobFinished(bool isSuccess);
 
 private:
-	// deque keeps node addresses stable while avoiding a heap allocation
-	// (and allocator metadata) for every character in the filter trie.
-	std::deque<Node> m_nodes;
-	Node *m_root;
+	// Compact indices keep the trie small on 64-bit systems. Rules live in a
+	// deque so their addresses remain stable while the domain index grows.
+	std::vector<Node> m_nodes;
+	std::deque<Rule> m_rules;
+	QHash<QString, QVector<Rule*>> m_domainRules;
+	quint32 m_root;
 	DataFetchJob *m_dataFetchJob;
 	ProfileSummary m_summary;
 	QRegularExpression m_domainExpression;
