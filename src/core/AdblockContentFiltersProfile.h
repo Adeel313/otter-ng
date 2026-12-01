@@ -28,7 +28,6 @@
 #include <QtCore/QMutex>
 #include <QtCore/QRegularExpression>
 
-#include <deque>
 #include <limits>
 #include <vector>
 
@@ -114,7 +113,7 @@ protected:
 
 	Q_DECLARE_FLAGS(RuleOptions, RuleOption)
 
-	enum RuleMatch
+	enum RuleMatch : quint8
 	{
 		ContainsMatch = 0,
 		StartMatch,
@@ -124,12 +123,18 @@ protected:
 
 	static constexpr quint32 InvalidIndex = std::numeric_limits<quint32>::max();
 
+	struct DomainFilter final
+	{
+		QStringList blockedDomains;
+		QStringList allowedDomains;
+	};
+
 	struct Rule final
 	{
 		quint32 next = InvalidIndex;
-		QString rule;
-		QStringList blockedDomains;
-		QStringList allowedDomains;
+		quint32 domainFilter = InvalidIndex;
+		quint32 ruleOffset = 0;
+		quint16 ruleLength = 0;
 		RuleOptions ruleOptions = NoOption;
 		RuleOptions ruleExceptions = NoOption;
 		RuleMatch ruleMatch = ContainsMatch;
@@ -164,7 +169,7 @@ protected:
 
 	void loadHeader();
 	void parseRuleLine(const QString &rule);
-	QMultiHash<QString, QString> parseStyleSheetRule(const QStringList &line);
+	void addStyleSheetRule(QMultiHash<QString, QString> &target, const QString &rule, QLatin1String separator);
 	ContentFiltersManager::CheckResult checkDomainRules(const Request &request, bool areExceptions) const;
 	ContentFiltersManager::CheckResult checkUrlSubstring(quint32 node, const QString &substring, QString currentRule, const Request &request) const;
 	ContentFiltersManager::CheckResult checkRuleMatch(const Rule *rule, const QString &currentRule, const Request &request, bool isDomainRule = false) const;
@@ -177,11 +182,13 @@ protected slots:
 	void handleJobFinished(bool isSuccess);
 
 private:
-	// Compact indices keep the trie small on 64-bit systems. Rules live in a
-	// deque so their addresses remain stable while the domain index grows.
+	// Compact indices and a shared UTF-8 rule-text buffer avoid per-rule heap
+	// allocations across large filter lists.
 	std::vector<Node> m_nodes;
-	std::deque<Rule> m_rules;
-	QHash<QString, QVector<Rule*>> m_domainRules;
+	std::vector<Rule> m_rules;
+	std::vector<DomainFilter> m_domainFilters;
+	QByteArray m_ruleTexts;
+	QHash<QString, quint32> m_domainRules;
 	quint32 m_root;
 	DataFetchJob *m_dataFetchJob;
 	ProfileSummary m_summary;

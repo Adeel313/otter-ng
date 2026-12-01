@@ -597,6 +597,12 @@ ContentFiltersManager::CosmeticFiltersResult ContentFiltersManager::getCosmeticF
 		}
 	}
 
+	if (profiles.count() > 1)
+	{
+		result.rules.removeDuplicates();
+		result.exceptions.removeDuplicates();
+	}
+
 	return result;
 }
 

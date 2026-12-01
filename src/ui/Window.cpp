@@ -288,6 +288,11 @@ void Window::updateFocus()
 {
 	QTimer::singleShot(100, this, [&]()
 	{
+		if (m_mainWindow->getActiveWindow() != this)
+		{
+			return;
+		}
+
 		AddressWidget *addressWidget(m_mainWindow->findAddressField());
 
 		if (addressWidget && Utils::isUrlEmpty(getUrl()) && (!m_contentsWidget || m_contentsWidget->getLoadingState() != WebWidget::OngoingLoadingState))
@@ -472,21 +477,9 @@ void Window::setContentsWidget(ContentsWidget *widget, bool restoreHistory)
 		m_contentsWidget->setZoom(m_session.getZoom());
 	}
 
-	if (isActive())
+	if (isActive() && m_session.history.isValid())
 	{
-		if (m_session.history.isValid())
-		{
-			m_contentsWidget->setFocus();
-		}
-		else
-		{
-			const AddressWidget *addressWidget(m_mainWindow->findAddressField());
-
-			if (addressWidget && Utils::isUrlEmpty(m_contentsWidget->getUrl()))
-			{
-				QTimer::singleShot(100, addressWidget, qOverload<>(&AddressWidget::setFocus));
-			}
-		}
+		m_contentsWidget->setFocus();
 	}
 
 	updateFocus();
@@ -524,7 +517,20 @@ void Window::setContentsWidget(ContentsWidget *widget, bool restoreHistory)
 	connect(m_contentsWidget, &ContentsWidget::arbitraryActionsStateChanged, this, &Window::arbitraryActionsStateChanged);
 	connect(m_contentsWidget, &ContentsWidget::categorizedActionsStateChanged, this, &Window::categorizedActionsStateChanged);
 	connect(m_contentsWidget, &ContentsWidget::contentStateChanged, this, &Window::contentStateChanged);
-	connect(m_contentsWidget, &ContentsWidget::loadingStateChanged, this, &Window::loadingStateChanged);
+	connect(m_contentsWidget, &ContentsWidget::loadingStateChanged, this, [this](WebWidget::LoadingState state)
+	{
+		if (state == WebWidget::FinishedLoadingState && m_mainWindow->getActiveWindow() == this && !Utils::isUrlEmpty(getUrl()))
+		{
+			AddressWidget *addressWidget(qobject_cast<AddressWidget*>(QApplication::focusWidget()));
+
+			if (addressWidget && addressWidget == m_mainWindow->findAddressField() && !addressWidget->isModified())
+			{
+				m_contentsWidget->setFocus();
+			}
+		}
+
+		emit loadingStateChanged(state);
+	});
 	connect(m_contentsWidget, &ContentsWidget::pageInformationChanged, this, &Window::pageInformationChanged);
 	connect(m_contentsWidget, &ContentsWidget::optionChanged, this, &Window::optionChanged);
 	connect(m_contentsWidget, &ContentsWidget::zoomChanged, this, &Window::zoomChanged);

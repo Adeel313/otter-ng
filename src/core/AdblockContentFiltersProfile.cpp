@@ -88,7 +88,13 @@ void AdblockContentFiltersProfile::clear()
 
 	m_root = InvalidIndex;
 	m_nodes.clear();
+	m_nodes.shrink_to_fit();
 	m_rules.clear();
+	m_rules.shrink_to_fit();
+	m_domainFilters.clear();
+	m_domainFilters.shrink_to_fit();
+	m_ruleTexts.clear();
+	m_ruleTexts.squeeze();
 	m_domainRules.clear();
 
 	m_cosmeticFiltersRules.clear();
@@ -182,7 +188,7 @@ void AdblockContentFiltersProfile::parseRuleLine(const QString &rule)
 	{
 		if (areCosmeticFiltersEnabled)
 		{
-			m_cosmeticFiltersDomainRules += parseStyleSheetRule(rule.split(QLatin1String("##")));
+			addStyleSheetRule(m_cosmeticFiltersDomainRules, rule, QLatin1String("##"));
 		}
 
 		return;
@@ -192,7 +198,7 @@ void AdblockContentFiltersProfile::parseRuleLine(const QString &rule)
 	{
 		if (areCosmeticFiltersEnabled)
 		{
-			m_cosmeticFiltersDomainExceptions += parseStyleSheetRule(rule.split(QLatin1String("#@#")));
+			addStyleSheetRule(m_cosmeticFiltersDomainExceptions, rule, QLatin1String("#@#"));
 		}
 
 		return;
@@ -224,7 +230,7 @@ void AdblockContentFiltersProfile::parseRuleLine(const QString &rule)
 	}
 
 	Rule definition;
-	definition.rule = rule;
+	DomainFilter domainFilter;
 	definition.isException = line.startsWith(QLatin1String("@@"));
 
 	if (definition.isException)
@@ -284,11 +290,11 @@ void AdblockContentFiltersProfile::parseRuleLine(const QString &rule)
 			{
 				if (parsedDomain.startsWith(QLatin1Char('~')))
 				{
-					definition.allowedDomains.append(parsedDomain.mid(1));
+					domainFilter.allowedDomains.append(parsedDomain.mid(1));
 				}
 				else
 				{
-					definition.blockedDomains.append(parsedDomain);
+					domainFilter.blockedDomains.append(parsedDomain);
 				}
 			}
 		}
@@ -297,6 +303,18 @@ void AdblockContentFiltersProfile::parseRuleLine(const QString &rule)
 			return;
 		}
 	}
+
+	if (!domainFilter.blockedDomains.isEmpty() || !domainFilter.allowedDomains.isEmpty())
+	{
+		m_domainFilters.push_back(std::move(domainFilter));
+		definition.domainFilter = static_cast<quint32>(m_domainFilters.size() - 1);
+	}
+
+	const QByteArray ruleUtf8(rule.toUtf8());
+	const qsizetype ruleLength(qMin<qsizetype>(ruleUtf8.size(), std::numeric_limits<quint16>::max()));
+	definition.ruleOffset = static_cast<quint32>(m_ruleTexts.size());
+	definition.ruleLength = static_cast<quint16>(ruleLength);
+	m_ruleTexts.append(ruleUtf8.constData(), ruleLength);
 
 	// A bare ||domain^ rule is by far the most common form. Indexing those
 	// rules by host avoids building (and scanning) a long trie branch for each
@@ -308,7 +326,18 @@ void AdblockContentFiltersProfile::parseRuleLine(const QString &rule)
 		if (!domain.isEmpty())
 		{
 			m_rules.push_back(definition);
-			m_domainRules[domain].append(&m_rules.back());
+			const quint32 ruleIndex(static_cast<quint32>(m_rules.size() - 1));
+			const auto iterator(m_domainRules.find(domain));
+
+			if (iterator == m_domainRules.end())
+			{
+				m_domainRules.insert(domain, ruleIndex);
+			}
+			else
+			{
+				m_rules[ruleIndex].next = iterator.value();
+				iterator.value() = ruleIndex;
+			}
 
 			return;
 		}
@@ -370,18 +399,22 @@ void AdblockContentFiltersProfile::parseRuleLine(const QString &rule)
 	*nextRule = ruleIndex;
 }
 
-QMultiHash<QString, QString> AdblockContentFiltersProfile::parseStyleSheetRule(const QStringList &line)
+void AdblockContentFiltersProfile::addStyleSheetRule(QMultiHash<QString, QString> &target, const QString &rule, QLatin1String separator)
 {
-	QMultiHash<QString, QString> list;
-	const QStringList domains(line.at(0).split(QLatin1Char(',')));
-	const QString value(line.at(1));
+	const int separatorIndex(rule.indexOf(separator));
+
+	if (separatorIndex < 0)
+	{
+		return;
+	}
+
+	const QString value(rule.mid(separatorIndex + separator.size()));
+	const QStringList domains(rule.left(separatorIndex).split(QLatin1Char(',')));
 
 	for (const QString &domain: domains)
 	{
-		list.insert(domain, value);
+		target.insert(domain, value);
 	}
-
-	return list;
 }
 
 ContentFiltersManager::CheckResult AdblockContentFiltersProfile::checkUrlSubstring(quint32 node, const QString &substring, QString currentRule, const Request &request) const
@@ -541,13 +574,13 @@ ContentFiltersManager::CheckResult AdblockContentFiltersProfile::checkRuleMatch(
 		return {};
 	}
 
-	const bool hasBlockedDomains(!rule->blockedDomains.isEmpty());
-	const bool hasAllowedDomains(!rule->allowedDomains.isEmpty());
+	const bool hasBlockedDomains(rule->domainFilter != InvalidIndex && !m_domainFilters[rule->domainFilter].blockedDomains.isEmpty());
+	const bool hasAllowedDomains(rule->domainFilter != InvalidIndex && !m_domainFilters[rule->domainFilter].allowedDomains.isEmpty());
 	bool isBlocked(true);
 
 	if (hasBlockedDomains)
 	{
-		isBlocked = domainContains(request.baseHost, rule->blockedDomains);
+		isBlocked = domainContains(request.baseHost, m_domainFilters[rule->domainFilter].blockedDomains);
 
 		if (!isBlocked)
 		{
@@ -555,7 +588,7 @@ ContentFiltersManager::CheckResult AdblockContentFiltersProfile::checkRuleMatch(
 		}
 	}
 
-	isBlocked = (hasAllowedDomains ? !domainContains(request.baseHost, rule->allowedDomains) : isBlocked);
+	isBlocked = (hasAllowedDomains ? !domainContains(request.baseHost, m_domainFilters[rule->domainFilter].allowedDomains) : isBlocked);
 
 	if (rule->ruleOptions.testFlag(ThirdPartyOption) || rule->ruleExceptions.testFlag(ThirdPartyOption))
 	{
@@ -607,7 +640,7 @@ ContentFiltersManager::CheckResult AdblockContentFiltersProfile::checkRuleMatch(
 	}
 
 	ContentFiltersManager::CheckResult result;
-	result.rule = rule->rule;
+	result.rule = QString::fromUtf8(m_ruleTexts.constData() + rule->ruleOffset, rule->ruleLength);
 
 	if (rule->isException)
 	{
@@ -789,21 +822,23 @@ ContentFiltersManager::CheckResult AdblockContentFiltersProfile::checkDomainRule
 
 	for (const QString &domain: request.subdomains)
 	{
-		QHash<QString, QVector<Rule*>>::const_iterator iterator(m_domainRules.constFind(domain));
+		const auto iterator(m_domainRules.constFind(domain));
 
 		if (iterator == m_domainRules.constEnd())
 		{
 			continue;
 		}
 
-		for (Rule *rule: iterator.value())
+		for (quint32 index = iterator.value(); index != InvalidIndex; index = m_rules[index].next)
 		{
-			if (rule->isException != areExceptions)
+			const Rule &rule(m_rules[index]);
+
+			if (rule.isException != areExceptions)
 			{
 				continue;
 			}
 
-			const ContentFiltersManager::CheckResult currentResult(checkRuleMatch(rule, domain, request, true));
+			const ContentFiltersManager::CheckResult currentResult(checkRuleMatch(&rule, domain, request, true));
 
 			if (currentResult.isException)
 			{
@@ -1160,6 +1195,11 @@ bool AdblockContentFiltersProfile::loadRules()
 	}
 
 	file.close();
+
+	m_nodes.shrink_to_fit();
+	m_rules.shrink_to_fit();
+	m_domainFilters.shrink_to_fit();
+	m_ruleTexts.squeeze();
 
 	return true;
 }

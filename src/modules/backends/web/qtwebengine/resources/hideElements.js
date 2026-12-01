@@ -24,16 +24,38 @@
 			style.sheet.insertRule('.ad-slot-header__wrapper { display: none !important; height: 0 !important; min-height: 0 !important; }', style.sheet.cssRules.length);
 			style.sheet.insertRule('.header__wrapper-outer, .header__wrapper-inner { height: auto !important; min-height: 0 !important; padding-top: 0 !important; }', style.sheet.cssRules.length);
 		}
+		const insertBatch = (batch) =>
+		{
+			if (!batch.length) return;
+			try
+			{
+				// Batch selectors into one CSS rule to avoid thousands of CSSStyleRule objects per tab.
+				style.sheet.insertRule('html :is(' + batch.join(',') + ')' + exception + ' { ' + collapse + ' }', style.sheet.cssRules.length);
+				return;
+			}
+			catch (error) {}
+			for (const selector of batch)
+			{
+				try
+				{
+					// :not() preserves element exceptions without overriding site styles.
+					style.sheet.insertRule('html :is(' + selector + ')' + exception + ' { ' + collapse + ' }', style.sheet.cssRules.length);
+				}
+				catch (error) { /* Unsupported extended selectors are ignored individually. */ }
+			}
+		};
+		let batch = [];
 		for (const selector of selectors)
 		{
 			if (excluded.has(selector)) continue;
-			try
+			batch.push(selector);
+			if (batch.length >= 256)
 			{
-				// :not() preserves element exceptions without overriding site styles.
-				style.sheet.insertRule('html :is(' + selector + ')' + exception + ' { ' + collapse + ' }', style.sheet.cssRules.length);
+				insertBatch(batch);
+				batch = [];
 			}
-			catch (error) { /* Unsupported extended selectors are ignored individually. */ }
 		}
+		insertBatch(batch);
 		return true;
 	};
 	install();

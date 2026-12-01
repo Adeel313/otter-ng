@@ -487,19 +487,23 @@ void QtWebEnginePage::handleLoadFinished()
 	if (m_widget)
 	{
 		const QUrl url(m_widget->getUrl());
-		const ContentFiltersManager::CosmeticFiltersResult cosmeticFilters(m_widget->getOption(SettingsManager::ContentBlocking_EnableContentBlockingOption, url).toBool() ? ContentFiltersManager::getCosmeticFilters(ContentFiltersManager::getProfileIdentifiers(m_widget->getOption(SettingsManager::ContentBlocking_ProfilesOption, url).toStringList()), url) : ContentFiltersManager::CosmeticFiltersResult());
 
-		if (!cosmeticFilters.rules.isEmpty() || !cosmeticFilters.exceptions.isEmpty())
+		if (m_cosmeticFiltersHost.isEmpty() || m_cosmeticFiltersHost != url.host())
 		{
-			QFile file(QLatin1String(":/modules/backends/web/qtwebengine/resources/hideElements.js"));
+			const ContentFiltersManager::CosmeticFiltersResult cosmeticFilters(m_widget->getOption(SettingsManager::ContentBlocking_EnableContentBlockingOption, url).toBool() ? ContentFiltersManager::getCosmeticFilters(ContentFiltersManager::getProfileIdentifiers(m_widget->getOption(SettingsManager::ContentBlocking_ProfilesOption, url).toStringList()), url) : ContentFiltersManager::CosmeticFiltersResult());
 
-			if (file.open(QIODevice::ReadOnly))
+			if (!cosmeticFilters.rules.isEmpty() || !cosmeticFilters.exceptions.isEmpty())
 			{
-				// Use the same world as the navigation script so it can disconnect
-				// the previous observer and release its captured selector lists.
-				runJavaScript(QString::fromUtf8(file.readAll()).arg(createJavaScriptList(cosmeticFilters.exceptions), createJavaScriptList(cosmeticFilters.rules)), QWebEngineScript::ApplicationWorld);
+				QFile file(QLatin1String(":/modules/backends/web/qtwebengine/resources/hideElements.js"));
 
-				file.close();
+				if (file.open(QIODevice::ReadOnly))
+				{
+					// Use the same world as the navigation script so it can disconnect
+					// the previous observer and release its captured selector lists.
+					runJavaScript(QString::fromUtf8(file.readAll()).arg(createJavaScriptList(cosmeticFilters.exceptions), createJavaScriptList(cosmeticFilters.rules)), QWebEngineScript::ApplicationWorld);
+
+					file.close();
+				}
 			}
 		}
 
@@ -942,6 +946,8 @@ bool QtWebEnginePage::acceptNavigationRequest(const QUrl &url, NavigationType ty
 		scripts().remove(script);
 	}
 
+	m_cosmeticFiltersHost.clear();
+
 	if (m_widget && m_widget->getOption(SettingsManager::ContentBlocking_EnableContentBlockingOption, url).toBool())
 	{
 		const auto filters(ContentFiltersManager::getCosmeticFilters(ContentFiltersManager::getProfileIdentifiers(m_widget->getOption(SettingsManager::ContentBlocking_ProfilesOption, url).toStringList()), url));
@@ -955,6 +961,7 @@ bool QtWebEnginePage::acceptNavigationRequest(const QUrl &url, NavigationType ty
 			script.setWorldId(QWebEngineScript::ApplicationWorld);
 			script.setInjectionPoint(QWebEngineScript::DocumentCreation);
 			scripts().insert(script);
+			m_cosmeticFiltersHost = url.host();
 		}
 	}
 

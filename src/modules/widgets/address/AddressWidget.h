@@ -165,6 +165,8 @@ protected slots:
 	void updateSearchSuggestions(const QString &query);
 
 private:
+	void finishCompletion();
+
 	QPointer<Window> m_window;
 	AddressCompletionModel *m_completionModel;
 	SearchSuggester *m_suggester;

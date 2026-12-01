@@ -99,6 +99,7 @@ private:
 	QString m_editingStateMessageToken;
 	QString m_passwordMessageToken;
 	QString m_formDataMessageToken;
+	QString m_cosmeticFiltersHost;
 	bool m_isIgnoringJavaScriptPopups;
 	bool m_isViewingMedia;
 	bool m_isPopup;

@@ -751,13 +751,16 @@ void AddressWidget::showCompletion(bool isTypedHistory)
 	{
 		connect(popupWidget, &PopupViewWidget::clicked, this, [&](const QModelIndex &index)
 		{
-			hidePopup();
-
 			if (index.isValid())
 			{
 				if (static_cast<AddressCompletionModel::CompletionEntry::EntryType>(index.data(AddressCompletionModel::TypeRole).toInt()) == AddressCompletionModel::CompletionEntry::SearchSuggestionType)
 				{
-					emit requestedSearch(index.data(AddressCompletionModel::TextRole).toString(), SearchEnginesManager::getSearchEngine(index.data(AddressCompletionModel::KeywordRole).toString(), true).identifier, SessionsManager::CurrentTabOpen);
+					const QString query(index.data(AddressCompletionModel::TextRole).toString());
+					const QString searchEngine(SearchEnginesManager::getSearchEngine(index.data(AddressCompletionModel::KeywordRole).toString(), true).identifier);
+
+					finishCompletion();
+
+					emit requestedSearch(query, searchEngine, SessionsManager::CurrentTabOpen);
 				}
 				else
 				{
@@ -767,6 +770,8 @@ void AddressWidget::showCompletion(bool isTypedHistory)
 					handleUserInput(url, SessionsManager::CurrentTabOpen);
 				}
 			}
+
+			hidePopup();
 		});
 		connect(popupWidget, &PopupViewWidget::customContextMenuRequested, this, [&](const QPoint &position)
 		{
@@ -1070,6 +1075,8 @@ void AddressWidget::handleUserInput(const QString &text, SessionsManager::OpenHi
 		return;
 	}
 
+	finishCompletion();
+
 	MainWindow *mainWindow(m_window ? MainWindow::findMainWindow(m_window) : MainWindow::findMainWindow(this));
 	ActionExecutor::Object executor(mainWindow, mainWindow);
 
@@ -1095,6 +1102,20 @@ void AddressWidget::handleUserInput(const QString &text, SessionsManager::OpenHi
 			break;
 		default:
 			break;
+	}
+}
+
+void AddressWidget::finishCompletion()
+{
+	const bool popupHadFocus(isPopupVisible() && QApplication::activePopupWidget() == getPopup());
+
+	setModified(false);
+	m_completionModel->setFilter({});
+	updateSearchSuggestions({});
+
+	if (popupHadFocus)
+	{
+		setFocus(Qt::OtherFocusReason);
 	}
 }
 
