@@ -464,7 +464,6 @@ endif ()
 
 if (TARGET Hunspell::Hunspell AND ENABLE_SPELLCHECK)
 	add_definitions(-DOTTER_ENABLE_SPELLCHECK)
-	include_directories(Hunspell::Hunspell)
 
 	set(OTTER_SOURCES
 		${OTTER_SOURCES}
@@ -610,7 +609,7 @@ if (TARGET Hunspell::Hunspell AND ENABLE_SPELLCHECK)
 endif ()
 
 if (WIN32)
-	target_link_libraries(otter-browser ole32 shell32 advapi32 user32)
+	target_link_libraries(otter-browser ole32 shell32 advapi32 user32 psapi)
 
 	if (ENABLE_QT5)
 		target_link_libraries(otter-browser Qt5::WinExtras)

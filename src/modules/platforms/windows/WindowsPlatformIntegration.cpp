@@ -40,8 +40,10 @@
 #include <QtGui/QDesktopServices>
 #include <QtGui/QDrag>
 #include <QtWidgets/QFileIconProvider>
+#ifdef USE_QT5
 #include <QtWinExtras/QWinJumpList>
 #include <QtWinExtras/QWinJumpListCategory>
+#endif
 
 #define REGISTRATION_IDENTIFIER "OtterBrowser"
 
@@ -64,6 +66,7 @@ WindowsPlatformIntegration::WindowsPlatformIntegration(QObject *parent) : Platfo
 	m_is7OrNewer = (systemVersion >= QOperatingSystemVersion::Windows7);
 	m_is10OrNewer = (systemVersion >= QOperatingSystemVersion::Windows10);
 
+#ifdef USE_QT5
 	if (!m_is7OrNewer)
 	{
 		return;
@@ -115,6 +118,7 @@ WindowsPlatformIntegration::WindowsPlatformIntegration(QObject *parent) : Platfo
 			}
 		}
 	});
+#endif
 }
 
 void WindowsPlatformIntegration::timerEvent(QTimerEvent *event)
@@ -162,7 +166,7 @@ void WindowsPlatformIntegration::runApplication(const QString &command, const QU
 	}
 
 	const QString application(command.left(indexOfExecutable + 4));
-	QStringList arguments(command.mid(indexOfExecutable + 5).split(QLatin1Char(' '), QString::SkipEmptyParts));
+	QStringList arguments(command.mid(indexOfExecutable + 5).split(QLatin1Char(' '), Qt::SkipEmptyParts));
 	const int indexOfPlaceholder(arguments.indexOf(QLatin1String("%1")));
 
 	if (url.isValid())

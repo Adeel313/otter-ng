@@ -25,9 +25,10 @@
 
 #include <QtCore/QProcessEnvironment>
 #include <QtCore/QSettings>
-#include <QtWinExtras/QtWin>
+#ifdef USE_QT5
 #include <QtWinExtras/QWinTaskbarButton>
 #include <QtWinExtras/QWinTaskbarProgress>
+#endif
 
 #ifndef NOMINMAX // VC++ fix - http://qt-project.org/forums/viewthread/22133
 #define NOMINMAX
@@ -117,7 +118,9 @@ private:
 	QSettings m_applicationRegistration;
 	QSettings m_propertiesRegistration;
 	QVector<QPair<QString, RegistrationType> > m_registrationPairs;
+#ifdef USE_QT5
 	QHash<MainWindow*, QWinTaskbarButton*> m_taskbarButtons;
+#endif
 	int m_cleanupTimer;
 
 	static QProcessEnvironment m_environment;

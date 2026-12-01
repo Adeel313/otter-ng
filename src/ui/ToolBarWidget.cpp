@@ -45,6 +45,9 @@
 
 #if defined(Q_OS_LINUX)
 #include <unistd.h>
+#elif defined(Q_OS_WIN)
+#include <windows.h>
+#include <psapi.h>
 #endif
 
 namespace Otter
@@ -1301,6 +1304,16 @@ void TabBarToolBarWidget::populateEntries()
 					stream >> totalPages >> residentPages;
 					Q_UNUSED(totalPages)
 					const quint64 memoryMegabytes((residentPages * static_cast<quint64>(sysconf(_SC_PAGESIZE))) / (1024 * 1024));
+					memoryUsageLabel->setText(QObject::tr("%1 MB").arg(memoryMegabytes));
+					return;
+				}
+#elif defined(Q_OS_WIN)
+				PROCESS_MEMORY_COUNTERS counters{};
+				counters.cb = sizeof(counters);
+
+				if (GetProcessMemoryInfo(GetCurrentProcess(), &counters, counters.cb))
+				{
+					const quint64 memoryMegabytes(counters.WorkingSetSize / (1024 * 1024));
 					memoryUsageLabel->setText(QObject::tr("%1 MB").arg(memoryMegabytes));
 					return;
 				}

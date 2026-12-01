@@ -13,7 +13,7 @@ if (Hunspell_INCLUDE_DIR AND Hunspell_LIBRARIES)
 endif (Hunspell_INCLUDE_DIR AND Hunspell_LIBRARIES)
 
 find_path(Hunspell_INCLUDE_DIR hunspell/hunspell.hxx)
-find_library(Hunspell_LIBRARIES NAMES hunspell-1.7 hunspell-1.6 hunspell-1.5 hunspell)
+find_library(Hunspell_LIBRARIES NAMES hunspell-1.7 hunspell-1.6 hunspell-1.5 hunspell libhunspell)
 
 # handle the QUIETLY and REQUIRED arguments and set Hunspell_FOUND to TRUE if
 # all listed variables are TRUE
