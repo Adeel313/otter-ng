@@ -31,6 +31,10 @@
 #endif
 #include <QtWebEngineWidgets/QWebEngineView>
 
+QT_BEGIN_NAMESPACE
+class QWebEngineDesktopMediaRequest;
+QT_END_NAMESPACE
+
 namespace Otter
 {
 
@@ -151,6 +155,9 @@ protected slots:
 	void handleAuthenticationRequired(const QUrl &url, QAuthenticator *authenticator);
 	void handleProxyAuthenticationRequired(const QUrl &url, QAuthenticator *authenticator, const QString &proxy);
 	void handleFullScreenRequest(QWebEngineFullScreenRequest request);
+#if QT_VERSION >= QT_VERSION_CHECK(6, 7, 0)
+	void handleDesktopMediaRequest(const QWebEngineDesktopMediaRequest &request);
+#endif
 	void notifyTitleChanged();
 	void notifyUrlChanged();
 	void notifyIconChanged();
@@ -159,6 +166,9 @@ protected slots:
 	void notifyNavigationActionsChanged();
 
 private:
+#if QT_VERSION >= QT_VERSION_CHECK(6, 7, 0)
+	Q_SIGNAL void closingDesktopCaptureDialogs();
+#endif
 	QWebEngineView *m_webView;
 	QtWebEngineInspectorWidget *m_inspectorWidget;
 	QtWebEnginePage *m_page;

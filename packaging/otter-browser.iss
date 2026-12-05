@@ -3,7 +3,7 @@
 #define OtterExeName "otter-browser.exe"
 #define OtterIdentifier "OtterBrowser"
 #ifndef OtterVersion
-#define OtterVersion "1.0.81"
+#define OtterVersion "1.0.82"
 #endif
 #ifndef OtterContext
 #define OtterContext "-dev"

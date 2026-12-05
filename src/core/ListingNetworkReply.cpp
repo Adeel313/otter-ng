@@ -24,7 +24,9 @@
 #include "Utils.h"
 
 #include <QtCore/QBuffer>
+#include <QtCore/QFile>
 #include <QtCore/QRegularExpression>
+#include <QtCore/QTextStream>
 #include <QtCore/QtMath>
 #include <QtWidgets/QFileIconProvider>
 

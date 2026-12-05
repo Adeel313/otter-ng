@@ -328,7 +328,7 @@ QVector<ApplicationInformation> WindowsPlatformIntegration::getApplicationsForMi
 	const QSettings modernAssociations(QLatin1String("HKEY_CURRENT_USER\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\FileExts\\.") + suffix + QLatin1String("\\OpenWithProgids"), QSettings::NativeFormat);
 
 	associations.append(modernAssociations.childKeys());
-	associations.removeAt(associations.indexOf(QLatin1String(".")));
+	associations.removeAll(QLatin1String("."));
 	associations.removeDuplicates();
 
 	applications.reserve(associations.count());
@@ -364,16 +364,13 @@ QVector<ApplicationInformation> WindowsPlatformIntegration::getApplicationsForMi
 	const QString order(legacyAssociations.value(QLatin1String("MRUList"), {}).toString());
 	const QString applicationFileName(QFileInfo(QCoreApplication::applicationFilePath()).fileName());
 
-	associations = legacyAssociations.childKeys();
-	associations.removeAt(associations.indexOf(QLatin1String("MRUList")));
+	applications.reserve(applications.count() + order.size());
 
-	applications.reserve(applications.count() + associations.count());
-
-	for (int i = 0; i < associations.count(); ++i)
+	for (const QChar key: order)
 	{
-		const QString value(legacyAssociations.value(order.at(i)).toString());
+		const QString value(legacyAssociations.value(QString(key)).toString());
 
-		if (applicationFileName == value)
+		if (value.isEmpty() || applicationFileName == value)
 		{
 			continue;
 		}

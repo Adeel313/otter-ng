@@ -68,6 +68,16 @@
 #if QT_VERSION >= QT_VERSION_CHECK(6, 2, 0)
 #include <QtWebEngineCore/QWebEngineLoadingInfo>
 #endif
+#if QT_VERSION >= QT_VERSION_CHECK(6, 7, 0)
+#include <QtWebEngineCore/QWebEngineDesktopMediaRequest>
+#include <QtWidgets/QDialogButtonBox>
+#include <QtWidgets/QLabel>
+#include <QtWidgets/QListView>
+#include <QtWidgets/QMessageBox>
+#include <QtWidgets/QPushButton>
+#include <QtWidgets/QTabWidget>
+#include <QtWidgets/QVBoxLayout>
+#endif
 #if QT_VERSION >= QT_VERSION_CHECK(6, 8, 0)
 #include <QtWebEngineCore/QWebEngineFrame>
 #endif
@@ -223,6 +233,10 @@ QtWebEngineWebWidget::QtWebEngineWebWidget(const QVariantMap &parameters, WebBac
 	connect(m_page, &QtWebEnginePage::printRequested, this, &QtWebEngineWebWidget::handlePrintRequest);
 	connect(m_page, &QtWebEnginePage::windowCloseRequested, this, &QtWebEngineWebWidget::handleWindowCloseRequest);
 	connect(m_page, &QtWebEnginePage::fullScreenRequested, this, &QtWebEngineWebWidget::handleFullScreenRequest);
+#if QT_VERSION >= QT_VERSION_CHECK(6, 7, 0)
+	m_page->settings()->setAttribute(QWebEngineSettings::ScreenCaptureEnabled, true);
+	connect(m_page, &QtWebEnginePage::desktopMediaRequested, this, &QtWebEngineWebWidget::handleDesktopMediaRequest);
+#endif
 	connect(m_page, &QtWebEnginePage::featurePermissionRequested, m_page, [&](const QUrl &url, QWebEnginePage::Feature feature)
 	{
 		notifyPermissionRequested(url, feature, false);
@@ -251,6 +265,9 @@ QtWebEngineWebWidget::~QtWebEngineWebWidget()
 {
 	finishImageReload();
 	m_isClosing = true;
+#if QT_VERSION >= QT_VERSION_CHECK(6, 7, 0)
+	emit closingDesktopCaptureDialogs();
+#endif
 }
 
 void QtWebEngineWebWidget::finishImageReload()
@@ -1401,8 +1418,96 @@ void QtWebEngineWebWidget::notifyIconChanged()
 	emit iconChanged(getIcon());
 }
 
+#if QT_VERSION >= QT_VERSION_CHECK(6, 7, 0)
+void QtWebEngineWebWidget::handleDesktopMediaRequest(const QWebEngineDesktopMediaRequest &request)
+{
+	auto *dialog = new QDialog(this);
+	dialog->setAttribute(Qt::WA_DeleteOnClose);
+	dialog->setWindowTitle(tr("Share Your Screen"));
+
+	auto *layout = new QVBoxLayout(dialog);
+	auto *description = new QLabel(tr("Choose a screen or window to share with this page."), dialog);
+	layout->addWidget(description);
+
+	auto *tabs = new QTabWidget(dialog);
+	auto *screens = new QListView(tabs);
+	auto *windows = new QListView(tabs);
+	screens->setModel(request.screensModel());
+	windows->setModel(request.windowsModel());
+	tabs->addTab(screens, tr("Screens"));
+	tabs->addTab(windows, tr("Windows"));
+	layout->addWidget(tabs);
+
+	auto *buttons = new QDialogButtonBox(QDialogButtonBox::Cancel, dialog);
+	auto *share = buttons->addButton(tr("Share"), QDialogButtonBox::AcceptRole);
+	share->setDefault(true);
+	layout->addWidget(buttons);
+
+	const auto updateShareButton = [tabs, share]()
+	{
+		auto *sources = static_cast<QListView*>(tabs->currentWidget());
+		share->setEnabled(sources->currentIndex().isValid());
+	};
+	connect(tabs, &QTabWidget::currentChanged, dialog, updateShareButton);
+	connect(screens->selectionModel(), &QItemSelectionModel::currentChanged, dialog, updateShareButton);
+	connect(windows->selectionModel(), &QItemSelectionModel::currentChanged, dialog, updateShareButton);
+	updateShareButton();
+
+	connect(buttons, &QDialogButtonBox::accepted, dialog, &QDialog::accept);
+	connect(buttons, &QDialogButtonBox::rejected, dialog, &QDialog::reject);
+	connect(m_page, &QtWebEnginePage::loadStarted, dialog, &QDialog::reject);
+	connect(this, &QtWebEngineWebWidget::closingDesktopCaptureDialogs, dialog, &QDialog::reject);
+	connect(dialog, &QDialog::finished, dialog, [request, tabs, screens](int result)
+	{
+		auto *sources = static_cast<QListView*>(tabs->currentWidget());
+		const QModelIndex index(sources->currentIndex());
+
+		if (result != QDialog::Accepted || !index.isValid())
+		{
+			request.cancel();
+		}
+		else if (sources == screens)
+		{
+			request.selectScreen(index);
+		}
+		else
+		{
+			request.selectWindow(index);
+		}
+	});
+	screens->setFocus();
+	dialog->open();
+}
+#endif
+
 void QtWebEngineWebWidget::notifyPermissionRequested(const QUrl &url, QWebEnginePage::Feature nativeFeature, bool cancel)
 {
+#if QT_VERSION >= QT_VERSION_CHECK(6, 7, 0)
+	if (nativeFeature == QWebEnginePage::DesktopVideoCapture || nativeFeature == QWebEnginePage::DesktopAudioVideoCapture)
+	{
+		if (cancel)
+		{
+			return;
+		}
+
+		auto *prompt = new QMessageBox(QMessageBox::Question, tr("Share Your Screen"),
+			tr("Allow %1 to capture the selected screen or window?").arg(url.toDisplayString(QUrl::RemoveUserInfo)),
+			QMessageBox::Yes | QMessageBox::No, this);
+		prompt->setTextFormat(Qt::PlainText);
+		prompt->setDefaultButton(QMessageBox::No);
+		prompt->setAttribute(Qt::WA_DeleteOnClose);
+		connect(m_page, &QtWebEnginePage::loadStarted, prompt, &QMessageBox::reject);
+		connect(this, &QtWebEngineWebWidget::closingDesktopCaptureDialogs, prompt, &QMessageBox::reject);
+		connect(prompt, &QMessageBox::finished, m_page, [this, url, nativeFeature](int result)
+		{
+			m_page->setFeaturePermission(url, nativeFeature, (result == QMessageBox::Yes ? QWebEnginePage::PermissionGrantedByUser : QWebEnginePage::PermissionDeniedByUser));
+		});
+		prompt->open();
+
+		return;
+	}
+#endif
+
 	FeaturePermission feature(UnknownFeature);
 
 	switch (nativeFeature)
